@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Delayed review write regression</title>
+  <button id="run">Run in an empty test kitchen</button>
+  <output role="status"></output>
+  <iframe title="Grocery review" width="320" height="568"></iframe>
+  <script type="module">
+    // Copy alongside an isolated web export. Never clear or replace existing data.
+    const frame = document.querySelector('iframe');
+    const status = document.querySelector('output');
+    const run = document.querySelector('#run');
+    const key = 'fridge.inventory';
+    const doc = () => frame.contentDocument;
+    const find = (label) => doc().querySelector('[aria-label="' + label + '"]');
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    function expect(ok, reason) {
+      if (!ok) throw new Error(reason);
+    }
+    async function waitFor(label) {
+      for (let i = 0; i < 80; i++) {
+        if (find(label)) return find(label);
+        await pause(100);
+      }
+      throw new Error('Missing ' + label);
+    }
+    async function click(label) {
+      (await waitFor(label)).click();
+      await pause(400);
+    }
+    async function fill(label, value) {
+      const input = await waitFor(label);
+      const win = frame.contentWindow;
+      Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value').set.call(input, value);
+      input.dispatchEvent(new win.Event('input', { bubbles: true }));
+      await pause(100);
+    }
+
+    run.onclick = async () => {
+      run.disabled = true;
+      try {
+        expect(
+          ['127.0.0.1', 'localhost'].includes(location.hostname) && navigator.locks,
+          'Use loopback and Web Locks',
+        );
+        expect(localStorage.getItem(key) === null, 'Choose a fresh test origin');
+        status.textContent = 'Running…';
+        frame.src = './index.html';
+        await click('Add your first item');
+        await fill('Food name', 'Tofu');
+        await click('Scan barcode');
+        await fill('Barcode number', '012345678905');
+        await click('Check code');
+        await fill('Food name', 'Miso');
+        await click('Keep in list');
+        await click('Include Miso, row 2');
+        await navigator.locks.request(key, async () => {
+          await click('Add 1 item');
+          for (const label of [
+            'Close',
+            'Include Tofu, row 1',
+            'Edit Tofu, row 1',
+            'Remove Tofu, row 1',
+            'Include Miso, row 2',
+            'Edit Miso, row 2',
+            'Remove Miso, row 2',
+            'Add a food',
+            'Scan another',
+            'Take photo',
+            'Video',
+            'Saving 1 item…',
+          ]) {
+            const control = await waitFor(label);
+            expect(control.getAttribute('aria-disabled') === 'true', 'Still enabled: ' + label);
+            control.click();
+          }
+          const win = frame.contentWindow;
+          find('Include Miso, row 2').dispatchEvent(
+            new win.KeyboardEvent('keydown', { key: ' ', bubbles: true }),
+          );
+          await pause(100);
+          expect(
+            find('Saving 1 item…') && find('Include Miso, row 2')?.getAttribute('aria-checked') === 'false',
+            'Selection changed while locked',
+          );
+          expect(localStorage.getItem(key) === null, 'Premature write');
+        });
+        const remaining = await waitFor('Include Miso, row 1');
+        expect(
+          remaining.getAttribute('aria-checked') === 'false' &&
+            remaining.getAttribute('aria-disabled') !== 'true',
+          'Draft did not unlock',
+        );
+        const { revision, stock } = JSON.parse(localStorage.getItem(key));
+        expect(revision === 1 && stock.length === 1 && stock[0].name === 'Tofu', 'Incorrect save');
+        status.textContent = 'PASS · Tofu saved once and Miso retained unchecked';
+      } catch (error) {
+        status.textContent = 'FAIL · ' + error.message;
+      }
+    };
+  </script>
+</html>
