@@ -2,15 +2,23 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Platform, Text, View } from 'react-native';
 import type { CameraView } from 'expo-camera';
 import * as Picker from 'expo-image-picker';
-import { recordVideo, videoPickerOptions, videoRecordingOptions } from '../capture/video';
+import type { VideoReference } from './VideoSections';
+import { clockTime, recordVideo, videoPickerOptions, videoRecordingOptions } from '../capture/video';
 import { labelPilot } from './labelReader';
 import { Lens } from './Lens';
 import { discardClip, videoFrames, type Stills } from './videoFrames';
 import { Button, ErrorText, Sheet, color, s } from './shared';
 
-type Props = { cancel: () => void; manual: () => void; done: (sample: Stills) => void };
+type Props = {
+  cancel: () => void;
+  manual: () => void;
+  done: (sample: Stills, clip?: VideoReference) => void;
+};
 type Phase = 'idle' | 'camera' | 'recording' | 'stopping' | 'picking' | 'processing';
-const invalid = 'Choose a video up to 15 seconds and 40 MiB.';
+const limit = videoRecordingOptions.maxDuration;
+const maxMiB = videoRecordingOptions.maxFileSize / 1048576;
+const bounds = clockTime(limit * 1000) + ' and ' + maxMiB + ' MiB';
+const invalid = 'Choose a video up to ' + bounds + '.';
 const failed = 'Couldn’t read this video. Try another clip or type your foods.';
 
 function cleanup(uri: string) {
@@ -31,7 +39,7 @@ export function VideoInput({ cancel, manual, done }: Props) {
   const recording = phase === 'recording' || phase === 'stopping';
   const busy = recording || phase === 'processing' || phase === 'picking';
   const web = Platform.OS === 'web';
-  const limit = videoRecordingOptions.maxDuration;
+
   function reset(message = '') {
     clearTimeout(timer.current);
     timer.current = undefined;
@@ -51,10 +59,11 @@ export function VideoInput({ cancel, manual, done }: Props) {
   }, [web, busy]);
   function deadline(delay: number) {
     clearTimeout(timer.current);
-    timer.current = setTimeout(
-      () => reset('Video timed out. Try a shorter clip or enter foods by hand.'),
-      delay,
-    );
+    const owner = active.current;
+    timer.current = setTimeout(() => {
+      if (owner && active.current === owner)
+        reset('Video timed out. Try a shorter clip or enter foods by hand.');
+    }, delay);
   }
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
@@ -76,8 +85,23 @@ export function VideoInput({ cancel, manual, done }: Props) {
     const { signal } = attempt;
     setProblem('');
     let sample: Stills | undefined;
+    let retained: VideoReference | undefined;
+    // Short videos need no later seeks. Only transfer a longer clip if a
+    // successful first section is still owned by this exact request.
+    function releaseOrTransfer(uri: string, bytes?: number) {
+      if (
+        sample?.frames.length &&
+        sample.section &&
+        sample.section.count > 1 &&
+        active.current === attempt &&
+        !signal.aborted
+      ) {
+        retained = { uri, bytes, dispose: () => cleanup(uri) };
+      } else cleanup(uri);
+    }
     let error = failed;
     async function decode(uri: string, bytes?: number) {
+      if (signal.aborted) throw new Error('Cancelled');
       setPhase('processing');
       deadline(25000);
       setProgress({ text: 'Checking video…', fraction: 0 });
@@ -100,10 +124,10 @@ export function VideoInput({ cancel, manual, done }: Props) {
     try {
       if (view) {
         camera.current = view;
-        setProgress({ text: 'Recording · 0 / ' + limit + ' s', fraction: 0 });
+        setProgress({ text: 'Recording · 0:00 / ' + clockTime(limit * 1000), fraction: 0 });
         setPhase('recording');
-        deadline(22000);
-        const result = await recordVideo(view, signal, (uri) => decode(uri), cleanup);
+        deadline(limit * 1000 + 15000);
+        const result = await recordVideo(view, signal, (uri) => decode(uri), releaseOrTransfer);
         if (result.kind === 'failed' && !sample)
           error = 'Recording unavailable. Choose a local video or type your foods.';
       } else {
@@ -127,7 +151,7 @@ export function VideoInput({ cancel, manual, done }: Props) {
           }
           await decode(asset.uri, asset.fileSize);
         } finally {
-          cleanup(asset.uri);
+          releaseOrTransfer(asset.uri, asset.fileSize);
         }
       }
     } catch {
@@ -141,8 +165,9 @@ export function VideoInput({ cancel, manual, done }: Props) {
         active.current = null;
       }
       if (current && sample?.frames.length && !signal.aborted) {
-        done(sample);
+        done(sample, retained);
       } else {
+        retained?.dispose();
         sample?.frames.forEach((f) => f.release());
         if (current) reset(error);
       }
@@ -151,7 +176,7 @@ export function VideoInput({ cancel, manual, done }: Props) {
   function stop() {
     if (phase !== 'recording') return;
     setPhase('stopping');
-    deadline(8000);
+    deadline(15000);
     try {
       camera.current?.stopRecording();
     } catch {
@@ -183,11 +208,12 @@ export function VideoInput({ cancel, manual, done }: Props) {
               : 'AI recognition is unavailable. Review stills and enter foods by hand.'}
           </Text>
           <Text style={s.detail}>
-            Sweep slowly across one shelf. Up to 15 seconds and 40 MiB.{' '}
+            Up to {bounds}. Recording stops at either limit. Short shelf sweeps are easier to review.{' '}
             {labelPilot
               ? 'The video stays in your browser. No audio playback.'
               : 'No upload or audio playback.'}{' '}
-            Temporary copies are cleared after processing.
+            Review one 15-second section at a time. Samples can miss items. Longer clips stay local until you
+            finish or discard the list.
           </Text>
           {!!problem && <ErrorText message={problem} />}
         </>
@@ -230,13 +256,15 @@ export function VideoInput({ cancel, manual, done }: Props) {
               setProgress({
                 text:
                   'Recording · ' +
-                  seconds.toFixed(1) +
+                  clockTime(seconds * 1000) +
                   ' / ' +
-                  limit +
-                  ' s · ' +
+                  clockTime(limit * 1000) +
+                  ' · ' +
                   (bytes / 1048576).toFixed(1) +
+                  ' / ' +
+                  maxMiB +
                   ' MiB',
-                fraction: Math.min(1, seconds / limit),
+                fraction: Math.min(1, Math.max(seconds / limit, bytes / videoRecordingOptions.maxFileSize)),
               });
           }}
         />

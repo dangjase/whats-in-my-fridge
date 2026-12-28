@@ -4,6 +4,8 @@ import { Image as FrameImage } from 'expo-image';
 import { labelDraft } from '../domain/labels';
 import { labelPilot } from './labelReader';
 import { Evidence, ReadingSheet } from './Labels';
+import { clockTime } from '../capture/video';
+import { LoadSection, SectionControls, TimePicker, type VideoReference } from './VideoSections';
 import { VideoInput } from './VideoInput';
 import type { Stills } from './videoFrames';
 import { videoDrafts } from '../domain/videoReview';
@@ -29,7 +31,7 @@ type Props = ComponentProps<typeof Editor> & {
   saveList: (stock: Batch[], count: number, finish: boolean) => Promise<boolean>;
   reloadList: () => Promise<boolean>;
 };
-type Page = 'manual' | Method | 'review' | 'discard' | 'food' | 'reading';
+type Page = 'manual' | Method | 'review' | 'discard' | 'food' | 'reading' | 'jump' | 'loading';
 
 function draftId() {
   return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
@@ -40,14 +42,16 @@ function StillsViewer({
   busy,
   index,
   setIndex,
+  section,
 }: {
+  section?: Stills['section'];
   frames: Stills['frames'];
   busy: boolean;
   index: number;
   setIndex: (index: number) => void;
 }) {
   const frame = frames[index]!;
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale, height } = useWindowDimensions();
   const narrow = width / fontScale < 320;
   const [failed, setFailed] = useState(false);
   function move(next: number) {
@@ -68,13 +72,18 @@ function StillsViewer({
         accessibilityLabel={'Shelf image ' + (index + 1) + ' of ' + frames.length}
         cachePolicy="none"
         contentFit="contain"
-        style={{ height: 170, width: '100%', backgroundColor: color.ink, borderRadius: 14 }}
+        style={{
+          height: height < 610 && section && section.count > 1 ? 132 : 170,
+          width: '100%',
+          backgroundColor: color.ink,
+          borderRadius: 14,
+        }}
       />
       {failed && <ErrorText message="Couldn’t display this still. Try another image or replace the video." />}
-      {frames.length > 1 && (
+      {(frames.length > 1 || (section && section.count > 1)) && (
         <View style={[s.row, { justifyContent: 'space-between' }]}>
           <Button
-            title={narrow ? '‹' : 'Previous'}
+            title={narrow || (section && section.count > 1) ? '‹' : 'Previous'}
             nativeID="previous-image"
             label="Previous image"
             kind="light"
@@ -82,10 +91,11 @@ function StillsViewer({
             onPress={() => move(index - 1)}
           />
           <Text accessibilityLiveRegion="polite" style={[s.label, { flexShrink: 1 }]}>
+            {section && section.count > 1 ? clockTime(frame.timeMs) + ' · ' : ''}
             {index + 1} / {frames.length}
           </Text>
           <Button
-            title={narrow ? '›' : 'Next'}
+            title={narrow || (section && section.count > 1) ? '›' : 'Next'}
             nativeID="next-image"
             label="Next image"
             kind="light"
@@ -108,11 +118,19 @@ export function Intake({ saveList, reloadList, ...props }: Props) {
   const [focused, setFocused] = useState<string>();
   const [uri, setUri] = useState('');
   const [stills, setStills] = useState<Stills>();
+  const [clip, setClip] = useState<VideoReference>();
+  const [target, setTarget] = useState(0);
+  useEffect(() => () => clip?.dispose(), [clip]);
+  function load(index: number) {
+    setTarget(index);
+    setPage('loading');
+  }
   const [frameIndex, setFrameIndex] = useState(0);
   const [readFrames, setReadFrames] = useState<number[]>([]);
   const [mediaNumber, setMediaNumber] = useState(0);
   const currentImage = stills ? stills.frames[frameIndex]?.source : uri;
-  const alreadyRead = readFrames.includes(frameIndex);
+  const timeMs = stills?.frames[frameIndex]?.timeMs ?? 0;
+  const alreadyRead = readFrames.includes(timeMs);
   function newReference(fallback: string) {
     setStarted(true);
     setMediaNumber((n) => n + 1);
@@ -223,11 +241,13 @@ export function Intake({ saveList, reloadList, ...props }: Props) {
       <VideoInput
         cancel={back}
         manual={() => (started ? newFood() : setPage('manual'))}
-        done={(sample) => {
+        done={(sample, reference) => {
+          setClip(reference);
           setFrameIndex(0);
           setStills(sample);
           setRows((current) => [...current, ...videoDrafts(sample.result, initialPlace, draftId)]);
           newReference('add-food');
+          if (reference) setFocused('jump-time');
         }}
       />
     );
@@ -250,8 +270,27 @@ export function Intake({ saveList, reloadList, ...props }: Props) {
       />
     );
 
+  function returnToSection(next?: Stills, problem = '') {
+    if (next) {
+      setFrameIndex(0);
+      setStills(next);
+      setMessage('');
+    }
+    setWarning(problem);
+    setFocused('jump-time');
+    setPage('review');
+  }
+  if (page === 'jump' && stills?.section) {
+    return <TimePicker section={stills.section} close={() => returnToSection()} load={load} />;
+  }
+  if (page === 'loading' && clip) {
+    return <LoadSection key={target} clip={clip} index={target} finish={returnToSection} />;
+  }
+
   if (page === 'reading' && labelPilot && typeof currentImage === 'string') {
-    const source = stills ? 'Clip ' + mediaNumber + ' · Still ' + (frameIndex + 1) : 'Photo ' + mediaNumber;
+    const source = stills
+      ? 'Clip ' + mediaNumber + ' · ' + (clip ? clockTime(timeMs) : 'Still ' + (frameIndex + 1))
+      : 'Photo ' + mediaNumber;
     return (
       <ReadingSheet
         source={currentImage}
@@ -278,7 +317,7 @@ export function Intake({ saveList, reloadList, ...props }: Props) {
             labelDraft(match, source, result.crops[i]!, draftId(), initialPlace),
           );
           setRows((current) => [...suggestions, ...current]);
-          setReadFrames((previous) => [...previous, frameIndex]);
+          setReadFrames((previous) => [...previous, timeMs]);
           setFocused('list-receipt');
           setMessage(
             source +
@@ -306,15 +345,22 @@ export function Intake({ saveList, reloadList, ...props }: Props) {
     );
 
   const reference = stills ? (
-    <StillsViewer
-      frames={stills.frames}
-      busy={busy}
-      index={frameIndex}
-      setIndex={(next) => {
-        setFrameIndex(next);
-        if (labelPilot) setWarning('');
-      }}
-    />
+    <View style={s.block}>
+      {clip && stills.section && page === 'review' && (
+        <SectionControls section={stills.section} busy={busy} jump={() => setPage('jump')} load={load} />
+      )}
+      <StillsViewer
+        key={stills.section?.index}
+        section={stills.section}
+        frames={stills.frames}
+        busy={busy}
+        index={frameIndex}
+        setIndex={(next) => {
+          setFrameIndex(next);
+          setWarning('');
+        }}
+      />
+    </View>
   ) : uri ? (
     <View style={s.block}>
       <Image

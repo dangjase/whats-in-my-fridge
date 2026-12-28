@@ -65,7 +65,7 @@ export async function readLabels(source: string, signal: AbortSignal): Promise<R
       redirect: 'error',
       referrerPolicy: 'origin',
       cache: 'no-store',
-      headers: { 'X-Fridge-Labels': 'G' },
+      headers: { 'X-Fridge-Labels': 'H' },
     });
     const size = Number(response.headers.get('content-length'));
     if (
