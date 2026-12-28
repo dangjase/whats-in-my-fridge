@@ -2,9 +2,9 @@ import { ingredient } from './recipes';
 import { type Draft, blankFood } from './intake';
 import type { Place } from './inventory';
 
-export const labelOrigin = 'http://127.0.0.1:8193';
+export const labelOrigin = 'http://127.0.0.1:8195';
 export function pilotEnabled(build: string | undefined, origin: string, marker: string | undefined) {
-  return build === 'G' && origin === labelOrigin && marker === 'G';
+  return build === 'H' && origin === labelOrigin && marker === 'H';
 }
 
 export type Box = { x: number; y: number; width: number; height: number };

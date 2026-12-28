@@ -15,7 +15,7 @@ import serve
 HERE = Path(__file__).resolve().parent
 SCRIPT = "/_expo/static/js/web/index-" + "b" * 32 + ".js"
 HTML = f'<html><head></head><body><script src="{SCRIPT}" defer></script></body></html>'.encode()
-HEADERS = {"Origin": serve.ORIGIN, "Sec-Fetch-Site": "same-origin", "X-Fridge-Labels": "G",
+HEADERS = {"Origin": serve.ORIGIN, "Sec-Fetch-Site": "same-origin", "X-Fridge-Labels": "H",
            "Content-Type": "image/jpeg"}
 
 # Render two labels in memory. No image is written to disk.
@@ -78,9 +78,11 @@ async def expect(code, data):
 
 
 async def run(root, worker, jpeg, wide, slow):
+    assert serve.ORIGIN == "http://127.0.0.1:8195"
+    assert serve.MARKER == b'<meta name="fridge-labels" content="H">'
     preview = serve.Preview(root, worker)
     async with await preview.listen() as server:
-        assert server.sockets[0].getsockname() == ("127.0.0.1", 8193)
+        assert server.sockets[0].getsockname() == ("127.0.0.1", 8195)
         for path in ["/", "/index.html", "/?build=abc123"]:
             output = await expect(200, message(path=path))
             assert output.count(serve.MARKER) == 1 and output.replace(serve.MARKER, b"") == HTML
@@ -89,11 +91,12 @@ async def run(root, worker, jpeg, wide, slow):
         assert await expect(200, message(method="HEAD")) == b""
         for path in ["/secret", "/_expo/", "/../secret", "/%2E%2E/secret", "/metadata.json", serve.ENDPOINT]:
             await expect(404, message(path=path))
-        await expect(403, message(headers={"Host": "localhost:8193"}))
+        await expect(403, message(headers={"Host": "localhost:8195"}))
         await expect(405, message("OPTIONS", serve.ENDPOINT))
         await expect(405, post(b"test", path=serve.ENDPOINT + "?file=ignore"))
-        for key, bad in [("Host", "localhost:8193"), ("Origin", None), ("Origin", "null"),
-                         ("Origin", "http://127.0.0.1:8190"), ("Sec-Fetch-Site", "same-site"),
+        for key, bad in [("Host", "localhost:8195"), ("Origin", None), ("Origin", "null"),
+                         ("Host", "127.0.0.1:8193"), ("Origin", "http://127.0.0.1:8193"),
+                         ("X-Fridge-Labels", "G"), ("Origin", "http://127.0.0.1:8190"), ("Sec-Fetch-Site", "same-site"),
                          ("Sec-Fetch-Site", None), ("X-Fridge-Labels", None),
                          ("X-Fridge-Labels", "F"), ("Cookie", "example"), ("Authorization", "example")]:
             await expect(403, post(b"test", **{key: bad}))
@@ -102,6 +105,7 @@ async def run(root, worker, jpeg, wide, slow):
         await expect(400, post(b"test", **{"Transfer-Encoding": "chunked"}))
         await expect(413, post(b"test", **{"Content-Length": str(serve.MAX_JPEG + 1)}))
         await expect(415, post(b"test", **{"Content-Type": "application/json"}))
+        await expect(415, post(b"synthetic video", **{"Content-Type": "video/mp4"}))
         await expect(422, post(b"file:///ignore"))
         await expect(422, post(b"\xff\xd8\xffinvalid\xff\xd9"))
         await expect(422, post(wide))
@@ -112,7 +116,7 @@ async def run(root, worker, jpeg, wide, slow):
         denial = await asyncio.create_subprocess_exec(
             "/usr/bin/sandbox-exec", "-p", serve.PROFILE, sys.executable, "-B", "-c",
             "import socket,errno; s=socket.socket();"
-            "assert s.connect_ex(('127.0.0.1',8193)) in (errno.EPERM,errno.EACCES)")
+            "assert s.connect_ex(('127.0.0.1',8195)) in (errno.EPERM,errno.EACCES)")
         assert await denial.wait() == 0
 
         assert serve.WORKER_SECONDS == 15

@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
+import { sectionOf, rangeLabel } from '../src/capture/video';
 import { sampleVideo, videoDrafts, videoSizeAllowed } from '../src/domain/videoReview';
 import { prepareIntake } from '../src/domain/intake';
 
@@ -89,9 +90,9 @@ test('repeat frames are released and tracked cartons remain separate unchecked d
 });
 
 test('oversize or overlong clips cannot request a single frame', async () => {
-  for (const size of [NaN, 0, -1, 40 * 1024 * 1024 + 1]) assert.equal(videoSizeAllowed(size), false);
-  assert.ok(videoSizeAllowed(40 * 1024 * 1024));
-  for (const bounds of [{ durationMs: 15001 }, { sizeBytes: 40 * 1024 * 1024 + 1 }, { durationMs: 0 }]) {
+  for (const size of [NaN, 0, -1, 384 * 1024 * 1024 + 1]) assert.equal(videoSizeAllowed(size), false);
+  assert.ok(videoSizeAllowed(384 * 1024 * 1024));
+  for (const bounds of [{ durationMs: 300001 }, { sizeBytes: 384 * 1024 * 1024 + 1 }, { durationMs: 0 }]) {
     const sample = await sampleVideo({ ...clip, ...bounds }, async () => assert.fail(), signal(), noProgress);
     assert.deepEqual(sample, { result: { kind: 'invalid-clip' }, frames: [] });
   }
@@ -122,4 +123,93 @@ test('cancellation releases a late decoded still and all prior images, including
     assert.deepEqual(sample, { frames: [], result: { kind: cancel ? 'cancelled' : 'failed' } });
     assert.deepEqual(freed.sort(), cancel ? [1, 3, 5] : [1, 3]);
   }
+});
+
+const full = { durationMs: 300_000, sizeBytes: 384 * 1024 * 1024 };
+
+test('time sections cover a partial tail and never add a phantom section at either boundary', () => {
+  for (const durationMs of [14_999, 15_000, 15_001, 16_000, 299_999, 300_000]) {
+    const input = { ...full, durationMs };
+    const count = Math.ceil(durationMs / 15_000);
+    let end = 0;
+    for (let index = 0; index < count; index++) {
+      const section = sectionOf(input, index)!;
+      assert.equal(section.start, end);
+      assert.equal(section.count, count);
+      assert.ok(section.end > end && section.end - end <= 15_000);
+      end = section.end;
+    }
+    assert.equal(end, durationMs);
+    assert.equal(sectionOf(input, count), null);
+  }
+  assert.equal(rangeLabel(285_000, 300_000), '4:45–5:00');
+  assert.equal(rangeLabel(15_000, 15_001), '0:15–0:16');
+});
+
+test('a jump reads only eight samples in the chosen section, without scanning intervening shelves', async () => {
+  const times: number[] = [];
+  const read = async (seconds: number) => {
+    times.push(seconds);
+    return { id: String(seconds), source: seconds, release() {} };
+  };
+  for (const index of [-1, 0.5, NaN, 20]) {
+    const invalid = await sampleVideo(full, read, signal(), noProgress, undefined, index);
+    assert.equal(invalid.result.kind, 'invalid-clip');
+  }
+  assert.deepEqual(times, []);
+  const last = await sampleVideo(full, read, signal(), noProgress, undefined, 19);
+  assert.deepEqual(
+    times,
+    Array.from({ length: 8 }, (_, i) => 285.9375 + 1.875 * i),
+  );
+  assert.equal(last.section?.index, 19);
+  assert.equal(last.result.kind, 'unavailable');
+  assert.equal(last.frames.length, 8);
+  assert.ok(last.frames.every((f) => f.timeMs >= 285000 && f.timeMs < 300000));
+  times.length = 0;
+  const tail = await sampleVideo({ ...full, durationMs: 16000 }, read, signal(), noProgress, undefined, 1);
+  assert.deepEqual(times, [15.5]);
+  assert.equal(tail.frames[0]?.timeMs, 15500);
+});
+
+test('a cancelled section finishing after the next one frees only its own frame', async () => {
+  let resolve!: () => void;
+  const pending = new Promise<void>((done) => {
+    resolve = done;
+  });
+  const old = new AbortController();
+  const released: string[] = [];
+  const image = (source: string) => ({
+    id: 'same',
+    source,
+    release: () => {
+      released.push(source);
+    },
+  });
+  const late = sampleVideo(
+    full,
+    async () => {
+      await pending;
+      return image('old');
+    },
+    old.signal,
+    noProgress,
+    undefined,
+    10,
+  );
+  old.abort();
+  const current = await sampleVideo(
+    { ...full, durationMs: 16000 },
+    async () => image('current'),
+    signal(),
+    noProgress,
+    undefined,
+    1,
+  );
+  resolve();
+  assert.deepEqual(await late, { result: { kind: 'cancelled' }, frames: [] });
+  assert.deepEqual(released, ['old']);
+  assert.equal(current.frames[0]?.source, 'current');
+  current.frames[0]!.release();
+  assert.deepEqual(released, ['old', 'current']);
 });

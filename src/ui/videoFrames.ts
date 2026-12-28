@@ -20,6 +20,7 @@ export async function videoFrames(
   signal: AbortSignal,
   progress: FrameProgress,
   _pickerSize?: number,
+  sectionIndex = 0,
 ): Promise<Stills> {
   if (!uri.startsWith('file:///')) throw new Error('Expected a local video');
   const file = new File(uri);
@@ -55,6 +56,8 @@ export async function videoFrames(
       },
       signal,
       progress,
+      undefined,
+      sectionIndex,
     );
   } finally {
     player.release();

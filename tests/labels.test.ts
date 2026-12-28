@@ -11,20 +11,22 @@ const line = (text: string, x = 0.1) => ({
 });
 const today = '2026-12-27';
 
-test('Mac labels need the G export, exact authority and served marker together', async () => {
-  assert.ok(pilotEnabled('G', labelOrigin, 'G'));
+test('Mac labels need the H export, exact authority and served marker together', async () => {
+  assert.ok(pilotEnabled('H', labelOrigin, 'H'));
   for (const origin of [
-    'http://localhost:8193',
+    'http://localhost:8195',
     'http://127.0.0.1:8190',
-    'https://127.0.0.1:8193',
-    'http://127.0.0.1:8193.example.org',
+    'http://127.0.0.1:8193',
+    'https://127.0.0.1:8195',
+    'http://127.0.0.1:8195.example.org',
     'null',
     '',
   ]) {
-    assert.equal(pilotEnabled('G', origin, 'G'), false);
+    assert.equal(pilotEnabled('H', origin, 'H'), false);
   }
-  assert.equal(pilotEnabled(undefined, labelOrigin, 'G'), false);
-  assert.equal(pilotEnabled('G', labelOrigin, undefined), false);
+  assert.equal(pilotEnabled('G', labelOrigin, 'G'), false);
+  assert.equal(pilotEnabled(undefined, labelOrigin, 'H'), false);
+  assert.equal(pilotEnabled('H', labelOrigin, undefined), false);
   assert.equal(labelPilot, false);
   await assert.rejects(readLabels('file:///test.jpg', new AbortController().signal), /Unavailable/);
 });

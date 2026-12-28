@@ -1,10 +1,21 @@
 import type { Place } from './inventory';
-import { reviewVideo, videoRecordingOptions, type Clip, type VideoReview } from '../capture/video';
+import {
+  sectionOf,
+  type VideoSection,
+  reviewVideo,
+  videoRecordingOptions,
+  type Clip,
+  type VideoReview,
+} from '../capture/video';
 import { blankFood, type Draft } from './intake';
 
 export type Frame<T> = { id: string; source: T; release: () => void };
 export type FrameProgress = (completed: number, total: number) => void;
-export type Sample<T> = { frames: Frame<T>[]; result: VideoReview };
+export type Sample<T> = {
+  section?: VideoSection;
+  frames: (Frame<T> & { timeMs: number })[];
+  result: VideoReview;
+};
 
 export function videoSizeAllowed(bytes: number) {
   return Number.isSafeInteger(bytes) && bytes > 0 && bytes <= videoRecordingOptions.maxFileSize;
@@ -18,8 +29,11 @@ export async function sampleVideo<T>(
   signal: AbortSignal,
   onProgress: FrameProgress,
   detect?: (image: T, signal: AbortSignal) => Promise<unknown>,
+  sectionIndex = 0,
 ): Promise<Sample<T>> {
-  const frames = new Map<string, Frame<T>>();
+  const section = sectionOf(clip, sectionIndex);
+  if (!section) return { frames: [], result: { kind: 'invalid-clip' } };
+  const frames = new Map<string, Sample<T>['frames'][number]>();
   const result = await reviewVideo(
     clip,
     {
@@ -30,18 +44,18 @@ export async function sampleVideo<T>(
           frame.release();
           return { frameId: frame.id, observations: [] };
         }
-        frames.set(frame.id, frame);
+        frames.set(frame.id, { ...frame, timeMs: Math.round(seconds * 1000) });
         const observations = detect ? await detect(frame.source, signal) : [];
         return { frameId: frame.id, observations };
       },
     },
-    { signal, onProgress },
+    { signal, onProgress, sectionIndex },
   );
   if (result.kind !== 'review' || signal.aborted) {
     frames.forEach((frame) => frame.release());
     return { frames: [], result: signal.aborted ? { kind: 'cancelled' } : result };
   }
-  return { frames: [...frames.values()], result: detect ? result : { kind: 'unavailable' } };
+  return { section, frames: [...frames.values()], result: detect ? result : { kind: 'unavailable' } };
 }
 
 // Never promote a mock into a personal kitchen, or apply label dates/amounts automatically.

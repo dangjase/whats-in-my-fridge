@@ -9,10 +9,10 @@ from pathlib import Path
 import re
 import unicodedata
 
-HOST, PORT = "127.0.0.1", 8193
+HOST, PORT = "127.0.0.1", 8195
 AUTHORITY = f"{HOST}:{PORT}"
 ORIGIN = "http://" + AUTHORITY
-MARKER = b'<meta name="fridge-labels" content="G">'
+MARKER = b'<meta name="fridge-labels" content="H">'
 ENDPOINT = "/api/read-labels"
 MAX_JPEG = 2 * 1024 * 1024
 MAX_RESPONSE = 96 * 1024
@@ -148,7 +148,7 @@ class Preview:
         if method != "POST" or target != ENDPOINT:
             raise Reject(405)
         if (headers.get("origin") != ORIGIN or headers.get("sec-fetch-site") != "same-origin"
-                or headers.get("x-fridge-labels") != "G" or "authorization" in headers
+                or headers.get("x-fridge-labels") != "H" or "authorization" in headers
                 or "cookie" in headers):
             raise Reject(403)
         if headers.get("content-type") != "image/jpeg":

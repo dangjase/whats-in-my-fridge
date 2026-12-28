@@ -1,6 +1,11 @@
 import { candidate, type PhotoCandidate, type PhotoProvider, type PhotoReview } from './photo';
 
-export const videoCameraProps = { mode: 'video', mute: true, videoQuality: '720p' } as const;
+export const videoCameraProps = {
+  mode: 'video',
+  mute: true,
+  videoQuality: '720p',
+  videoBitrate: 4_500_000,
+} as const;
 export const videoPickerOptions = {
   mediaTypes: ['videos'] as ['videos'],
   allowsMultipleSelection: false,
@@ -8,8 +13,9 @@ export const videoPickerOptions = {
   shouldDownloadFromNetwork: false,
 };
 export const videoRecordingOptions = {
-  maxDuration: 15, // Expo camera uses seconds, picker metadata uses milliseconds.
-  maxFileSize: 40 * 1024 * 1024,
+  codec: 'avc1',
+  maxDuration: 300, // Expo camera uses seconds, picker metadata uses milliseconds.
+  maxFileSize: 384 * 1024 * 1024,
   progressUpdateInterval: 0.5,
 } as const;
 
@@ -23,6 +29,25 @@ function validClip({ durationMs, sizeBytes }: Clip) {
     sizeBytes > 0 &&
     sizeBytes <= videoRecordingOptions.maxFileSize
   );
+}
+
+export const sectionMs = 15_000;
+export function sectionOf(clip: Clip, index: number) {
+  if (!validClip(clip) || !Number.isInteger(index) || index < 0) return null;
+  const start = index * sectionMs;
+  if (start >= clip.durationMs) return null;
+  const end = Math.min(start + sectionMs, clip.durationMs);
+  return { index, start, end, count: Math.ceil(clip.durationMs / sectionMs), durationMs: clip.durationMs };
+}
+export type VideoSection = NonNullable<ReturnType<typeof sectionOf>>;
+
+export function clockTime(ms: number) {
+  const seconds = Math.floor(ms / 1000);
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+
+export function rangeLabel(start: number, end: number) {
+  return clockTime(start) + '–' + clockTime(Math.ceil(end / 1000) * 1000);
 }
 
 // Only accept the local picker result. Ownership and cleanup stay with the
@@ -57,24 +82,28 @@ export async function reviewVideo(
   {
     signal,
     onProgress,
+    sectionIndex = 0,
   }: {
+    sectionIndex?: number;
     signal?: AbortSignal;
     onProgress?: (completed: number, total: number) => void;
   } = {},
 ): Promise<VideoReview> {
   if (signal?.aborted) return { kind: 'cancelled' };
-  if (!validClip({ durationMs, sizeBytes })) return { kind: 'invalid-clip' };
+  const section = sectionOf({ durationMs, sizeBytes }, sectionIndex);
+  if (!section) return { kind: 'invalid-clip' };
   if (!provider) return { kind: 'unavailable' };
 
   // Sample the midpoint of each interval, never the end of the file.
-  const total = Math.ceil(durationMs / 2000);
+  const span = section.end - section.start;
+  const total = Math.ceil(span / 2000);
   const frames = new Set<string>();
   const items = new Map<string, PhotoCandidate>();
   try {
     onProgress?.(0, total);
     for (let i = 0; i < total; i++) {
       if (signal?.aborted) return { kind: 'cancelled' };
-      const seconds = ((i + 0.5) * durationMs) / (1000 * total);
+      const seconds = (section.start + ((i + 0.5) * span) / total) / 1000;
       const { frameId, observations } = await provider.detectFrame(seconds, signal);
       if (signal?.aborted) return { kind: 'cancelled' };
       if (
@@ -115,13 +144,13 @@ type Recorder = {
   stopRecording(): void;
 };
 
-// Camera recordings only. Never pass a library original to the cleanup hook.
+// Camera recordings only. The caller takes ownership of the file even on cancellation.
 // Stop keeps the clip for processing. Abort stops and discards even a late result.
 export async function recordVideo(
   camera: Recorder,
   signal: AbortSignal,
   reviewLocal: (uri: string, signal: AbortSignal) => Promise<VideoReview>,
-  discardRecording: (uri: string) => void | Promise<void>,
+  releaseRecording: (uri: string) => void | Promise<void>,
 ): Promise<VideoReview> {
   if (signal.aborted) return { kind: 'cancelled' };
   const stop = () => {
@@ -148,7 +177,7 @@ export async function recordVideo(
     result = { kind: 'failed' };
   }
   try {
-    await discardRecording(recording.uri);
+    await releaseRecording(recording.uri);
   } catch {
     // Even a cancelled attempt must surface unsuccessful cleanup.
     return { kind: 'failed' };

@@ -1,4 +1,4 @@
-// Build G. One stdin JPEG, one JSON response, then exit. No file or URL inputs.
+// One stdin JPEG, one JSON response, then exit. No file or URL inputs.
 import Foundation
 import ImageIO
 import Vision

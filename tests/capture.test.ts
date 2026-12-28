@@ -168,7 +168,7 @@ test('missing, failed and empty photo recognition remain distinct, with no fake 
 });
 
 // Synthetic metadata and frames only. No files, cameras, decoders or AI calls.
-const clip = { durationMs: 15000, sizeBytes: 40 * 1024 * 1024 };
+const clip = { durationMs: 15000, sizeBytes: 384 * 1024 * 1024 };
 const uri = 'file:///test-cache/synthetic.mp4';
 
 test('one local video only, measured durations and file sizes are bounded before detection', async () => {
@@ -181,7 +181,7 @@ test('one local video only, measured durations and file sizes are bounded before
     { uri: 'blob:https://example.invalid/clip', duration: 19 },
     { type: 'image' },
     { duration: null },
-    { duration: 15001 },
+    { duration: 300001 },
     { fileSize: undefined },
     { fileSize: clip.sizeBytes + 1 },
   ]) {
@@ -198,7 +198,7 @@ test('one local video only, measured durations and file sizes are bounded before
   for (const invalid of [
     { durationMs: NaN },
     { durationMs: 0 },
-    { durationMs: 15001 },
+    { durationMs: 300001 },
     { sizeBytes: -1 },
     { sizeBytes: Infinity },
     { sizeBytes: clip.sizeBytes + 1 },
@@ -295,7 +295,7 @@ test('cancelled silent recording stops once and discards a late cache file witho
   let reviews = 0;
   const camera = {
     recordAsync: async (options: typeof videoRecordingOptions) => {
-      assert.equal(options.maxDuration, 15);
+      assert.equal(options.maxDuration, 300);
       assert.equal(options.maxFileSize, clip.sizeBytes);
       return { uri };
     },
@@ -303,7 +303,12 @@ test('cancelled silent recording stops once and discards a late cache file witho
       stops++;
     },
   };
-  assert.deepEqual(videoCameraProps, { mode: 'video', mute: true, videoQuality: '720p' });
+  assert.deepEqual(videoCameraProps, {
+    mode: 'video',
+    mute: true,
+    videoQuality: '720p',
+    videoBitrate: 4_500_000,
+  });
   const pending = recordVideo(
     camera,
     cancel.signal,

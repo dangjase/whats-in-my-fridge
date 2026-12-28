@@ -10,13 +10,14 @@ export async function videoFrames(
   signal: AbortSignal,
   progress: FrameProgress,
   sizeBytes = 0,
+  sectionIndex = 0,
 ): Promise<Stills> {
   if (!uri.startsWith('blob:') || !videoSizeAllowed(sizeBytes))
     return { frames: [], result: { kind: 'invalid-clip' } };
   const video = document.createElement('video');
   video.muted = true;
   video.playsInline = true;
-  video.preload = 'auto';
+  video.preload = 'metadata';
   function waitFor(event: string, start: () => void) {
     return new Promise<void>((resolve, reject) => {
       function done() {
@@ -56,7 +57,17 @@ export async function videoFrames(
         await waitFor('seeked', () => {
           video.currentTime = seconds;
         });
-        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        // WebKit can fire seeked before a detached video has a drawable frame.
+        // Clear the last image first so it can never masquerade as the new one.
+        for (let attempt = 0; ; attempt++) {
+          if (signal.aborted) throw new Error('Cancelled');
+          context.clearRect(0, 0, canvas.width, canvas.height);
+          context.drawImage(video, 0, 0, canvas.width, canvas.height);
+          const pixel = context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1);
+          if (pixel.data[3]) break; // Opaque black is a valid image.
+          if (attempt === 10) throw new Error('Video frame unavailable');
+          await new Promise((resolve) => setTimeout(resolve, 30));
+        }
         const source = canvas.toDataURL('image/jpeg', 0.82);
         const id = ids.get(source) ?? String(ids.size);
         ids.set(source, id);
@@ -64,6 +75,8 @@ export async function videoFrames(
       },
       signal,
       progress,
+      undefined,
+      sectionIndex,
     );
   } finally {
     video.removeAttribute('src');
